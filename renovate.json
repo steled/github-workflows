@@ -1,0 +1,54 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "github>steled/renovate-config",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "semanticCommits": "enabled",
+  "ignorePaths": ["examples/**"],
+  "customManagers": [
+    {
+      "description": "helm-docs used by the release workflow",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/release-image-chart\\.yml$/"],
+      "matchStrings": ["helm-docs-version:\\s+type: string\\s+default: \"(?<currentValue>[\\d.]+)\""],
+      "depNameTemplate": "norwoodj/helm-docs",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "actionlint used by the CI",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/self-ci\\.yml$/"],
+      "matchStrings": ["ACTIONLINT_VERSION: \"(?<currentValue>[\\d.]+)\""],
+      "depNameTemplate": "rhysd/actionlint",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The commit type decides the version of this repository: only patch updates reach the callers by automerge",
+      "matchUpdateTypes": ["patch", "digest", "pinDigest"],
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "deps"
+    },
+    {
+      "description": "Automerge only with green checks. Must be a rule: the preset sets ignoreTests in one of its own rules",
+      "matchUpdateTypes": ["patch", "digest", "pinDigest"],
+      "ignoreTests": false
+    },
+    {
+      "matchUpdateTypes": ["minor"],
+      "semanticCommitType": "feat",
+      "semanticCommitScope": "deps"
+    },
+    {
+      "description": "A major update here can break callers, so it raises the major version",
+      "matchUpdateTypes": ["major"],
+      "commitMessagePrefix": "feat(deps)!:",
+      "automerge": false
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+name: 🤖 Renovate
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Thursday, one day before the other repositories, so they see new versions
+    - cron: '0 2 * * 4'
+
+permissions:
+  contents: read
+
+jobs:
+  renovate:
+    name: renovate
+    uses: ./.github/workflows/renovate.yml
+    secrets:
+      token: ${{ secrets.RENOVATE_TOKEN }}

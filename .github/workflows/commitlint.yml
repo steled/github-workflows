@@ -1,0 +1,51 @@
+name: 📝 Commitlint (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        type: string
+        default: '26'
+
+permissions:
+  contents: read
+
+jobs:
+  commitlint:
+    name: Lint Commit Messages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      # Repositories that declare commitlint in package.json get those versions.
+      - name: Install commitlint
+        run: |
+          if [ -f package.json ] && grep -q '"@commitlint/cli"' package.json; then
+            npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund --no-save @commitlint/cli @commitlint/config-conventional
+          fi
+
+      - name: Lint commits of a pull request
+        if: github.event_name == 'pull_request'
+        env:
+          FROM: ${{ github.event.pull_request.base.sha }}
+          TO: ${{ github.event.pull_request.head.sha }}
+        run: npx commitlint --from "${FROM}" --to "${TO}" --verbose
+
+      - name: Lint pushed commits
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -z "${BEFORE//0/}" ]; then BEFORE="HEAD~1"; fi
+          npx commitlint --from "${BEFORE}" --to "${GITHUB_SHA}" --verbose

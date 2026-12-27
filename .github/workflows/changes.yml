@@ -1,0 +1,54 @@
+name: 🧭 Changes (reusable)
+
+# Lets a caller skip expensive jobs while its required "✅ CI" job still reports.
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: Git pathspecs, one per line
+        type: string
+        required: true
+      force:
+        type: boolean
+        default: false
+      ref:
+        type: string
+        default: ''
+    outputs:
+      code:
+        description: true if the pull request or push touches one of the paths
+        value: ${{ jobs.changes.outputs.code }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # The scripts of this repository, at the commit of this workflow.
+      - name: Checkout shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared
+          persist-credentials: false
+
+      - name: Compare
+        id: diff
+        env:
+          PATHS: ${{ inputs.paths }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FORCE: ${{ inputs.force }}
+        run: bash .shared/scripts/changed.sh

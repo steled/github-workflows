@@ -1,0 +1,33 @@
+name: 🚀 Release
+
+# Every change of a shared workflow or script gets a version tag, so that Renovate
+# in the calling repositories can pick it up.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: test
+    uses: ./.github/workflows/self-ci.yml
+    permissions:
+      contents: read
+
+  tag:
+    name: tag
+    needs: test
+    uses: ./.github/workflows/semver-tag.yml
+    with:
+      paths: |
+        .github/workflows/
+        scripts/
+        config/
+        :(exclude).github/workflows/self-*

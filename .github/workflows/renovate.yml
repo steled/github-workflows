@@ -1,0 +1,76 @@
+name: 🤖 Renovate (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label
+        type: string
+        default: ubuntu-latest
+      log-level:
+        type: string
+        default: info
+      config-file:
+        description: Optional settings of the calling repository, merged over the shared defaults
+        type: string
+        default: .github/renovate-config.json
+      pre-script:
+        description: Optional script of the calling repository, run before Renovate. It gets CONFIG_FILE.
+        type: string
+        default: ''
+    secrets:
+      token:
+        description: Token of the Renovate bot
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  renovate:
+    name: Renovate
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The scripts of this repository, at the commit of this workflow. Moved out of
+      # the workspace so they end up neither in a build context nor in "git status".
+      - name: Checkout shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared
+          persist-credentials: false
+
+      - name: Move shared scripts out of the workspace
+        run: mv .shared "${RUNNER_TEMP}/shared"
+
+      - name: Build Renovate config
+        env:
+          OVERRIDES: ${{ inputs.config-file }}
+        run: |
+          bash "${RUNNER_TEMP}/shared/scripts/renovate-config.sh" \
+            "${RUNNER_TEMP}/shared/config/renovate-global.json" \
+            "${GITHUB_REPOSITORY}" \
+            "${RUNNER_TEMP}/renovate-config.json" \
+            "${OVERRIDES}"
+          cat "${RUNNER_TEMP}/renovate-config.json"
+
+      - name: Run pre-script
+        if: inputs.pre-script != ''
+        env:
+          PRE_SCRIPT: ${{ inputs.pre-script }}
+          CONFIG_FILE: ${{ runner.temp }}/renovate-config.json
+        run: bash "${PRE_SCRIPT}"
+
+      - name: Renovate Bot GitHub Action
+        uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
+        env:
+          LOG_LEVEL: ${{ inputs.log-level }}
+        with:
+          configurationFile: ${{ runner.temp }}/renovate-config.json
+          token: ${{ secrets.token }}

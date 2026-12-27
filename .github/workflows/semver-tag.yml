@@ -1,0 +1,70 @@
+name: 🏷️ Tag (reusable)
+
+# Call this only after the tests of the same commit succeeded.
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: Git pathspecs, one per line. Only commits touching them release.
+        type: string
+        default: ''
+      scheme:
+        description: semver (vX.Y.Z) or v0-minor (v0.N)
+        type: string
+        default: semver
+      breaking-footer:
+        description: Treat a BREAKING CHANGE footer as a major bump
+        type: boolean
+        default: false
+      dry-run:
+        description: Only determine the next version, create nothing
+        type: boolean
+        default: false
+    outputs:
+      new-tag:
+        description: The created (dry run - planned) tag, empty if there is nothing to release
+        value: ${{ jobs.tag.outputs.new-tag }}
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    name: Determine version and tag
+    runs-on: ubuntu-latest
+    outputs:
+      new-tag: ${{ steps.version.outputs.new_tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # The scripts of this repository, at the commit of this workflow. Moved out of
+      # the workspace so they end up neither in a build context nor in "git status".
+      - name: Checkout shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared
+          persist-credentials: false
+
+      - name: Move shared scripts out of the workspace
+        run: mv .shared "${RUNNER_TEMP}/shared"
+
+      - name: Determine next version
+        id: version
+        env:
+          SCHEME: ${{ inputs.scheme }}
+          RELEASE_PATHS: ${{ inputs.paths }}
+          BREAKING_FOOTER: ${{ inputs.breaking-footer }}
+        run: bash "${RUNNER_TEMP}/shared/scripts/next-version.sh"
+
+      - name: Create and push tag
+        if: ${{ !inputs.dry-run && steps.version.outputs.skip == 'false' }}
+        env:
+          NEW_TAG: ${{ steps.version.outputs.new_tag }}
+        run: |
+          git tag "${NEW_TAG}"
+          git push origin "refs/tags/${NEW_TAG}"

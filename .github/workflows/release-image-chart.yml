@@ -1,0 +1,208 @@
+name: 🚀 Release image and chart (reusable)
+
+# Call this only after the tests of the tagged commit succeeded.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z)
+        type: string
+        required: true
+      chart-path:
+        description: Helm chart directory, its name is the chart name
+        type: string
+        required: true
+      dry-run:
+        description: Build and package only, publish nothing
+        type: boolean
+        default: false
+      helm-docs-version:
+        type: string
+        default: "1.16.1"
+    secrets:
+      bot-token:
+        description: Optional. Opens the version reference pull request so that its checks run.
+        required: false
+
+permissions:
+  contents: write
+  packages: write
+  pull-requests: write
+
+jobs:
+  release:
+    name: Package & Release
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      CHART_PATH: ${{ inputs.chart-path }}
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      # The scripts of this repository, at the commit of this workflow. Moved out of
+      # the workspace so they end up neither in a build context nor in "git status".
+      - name: Checkout shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared
+          persist-credentials: false
+
+      - name: Move shared scripts out of the workspace
+        run: mv .shared "${RUNNER_TEMP}/shared"
+
+      - name: Resolve version
+        id: version
+        run: |
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not a release tag: ${TAG}" >&2
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "chart=$(basename "${CHART_PATH}")" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: ${{ !inputs.dry-run }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: ${{ !inputs.dry-run }}
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ inputs.tag }}
+            ghcr.io/${{ github.repository }}:latest
+          build-args: |
+            APP_VERSION=${{ inputs.tag }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Update Chart.yaml versions
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          yq -i ".version = \"${VERSION}\"" "${CHART_PATH}/Chart.yaml"
+          yq -i ".appVersion = \"${TAG}\"" "${CHART_PATH}/Chart.yaml"
+          cat "${CHART_PATH}/Chart.yaml"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # built from source, so the Go checksum database verifies it
+      - name: Install helm-docs
+        env:
+          HELM_DOCS_VERSION: ${{ inputs.helm-docs-version }}
+        run: |
+          go install "github.com/norwoodj/helm-docs/cmd/helm-docs@v${HELM_DOCS_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Generate Helm README
+        run: helm-docs --chart-search-root "${CHART_PATH}"
+
+      - name: Package Helm chart
+        id: package
+        run: |
+          helm package "${CHART_PATH}" --destination "${RUNNER_TEMP}/helm-output"
+          echo "chart_file=$(ls "${RUNNER_TEMP}"/helm-output/*.tgz)" >> "$GITHUB_OUTPUT"
+
+      - name: Push Helm chart to GHCR
+        if: ${{ !inputs.dry-run }}
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHART_FILE: ${{ steps.package.outputs.chart_file }}
+        run: |
+          echo "${REGISTRY_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          helm push "${CHART_FILE}" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts"
+
+      - name: Generate release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CHART: ${{ steps.version.outputs.chart }}
+        run: |
+          notes="${RUNNER_TEMP}/notes.md"
+          REPO="${GITHUB_REPOSITORY}" bash "${RUNNER_TEMP}/shared/scripts/changelog.sh" > "${notes}"
+          # the backticks are Markdown code fences
+          # shellcheck disable=SC2016
+          {
+            printf '## 📦 Artifacts\n\n'
+            printf '**Docker Image**\n```bash\ndocker pull ghcr.io/%s:%s\n```\n\n' "${GITHUB_REPOSITORY}" "${TAG}"
+            printf '**Helm Chart**\n```bash\nhelm install %s oci://ghcr.io/%s/charts/%s --version %s\n```\n' \
+              "${CHART}" "${GITHUB_REPOSITORY_OWNER}" "${CHART}" "${VERSION}"
+          } >> "${notes}"
+          cat "${notes}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub Release
+        if: ${{ !inputs.dry-run }}
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: ${{ inputs.tag }}
+          body_path: ${{ runner.temp }}/notes.md
+          files: ${{ steps.package.outputs.chart_file }}
+
+      - name: Update version references via PR
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ secrets.bot-token || github.token }}
+          HAS_BOT_TOKEN: ${{ secrets.bot-token != '' }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --tags --force origin main
+
+          # Only the newest release updates the references (not a rebuild of an old tag)
+          latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)
+          if [ "${latest}" != "${TAG}" ]; then
+            echo "${TAG} is not the latest release (${latest}), skipping reference update"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          branch="chore/version-refs-${TAG}"
+          git checkout -f -B "${branch}" origin/main
+
+          yq -i ".version = \"${VERSION}\"" "${CHART_PATH}/Chart.yaml"
+          yq -i ".appVersion = \"${TAG}\"" "${CHART_PATH}/Chart.yaml"
+          helm-docs --chart-search-root "${CHART_PATH}"
+          sed -i "s|--version [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*|--version ${VERSION}|g" README.md
+
+          if git diff --quiet; then
+            echo "No version reference changes to commit"
+            exit 0
+          fi
+
+          # Without the bot token no checks can run on this PR, so don't ask for any.
+          message="chore: update version references to ${TAG}"
+          if [ "${HAS_BOT_TOKEN}" != true ]; then message="${message} [skip ci]"; fi
+
+          git add "${CHART_PATH}/Chart.yaml" "${CHART_PATH}/README.md" README.md
+          git commit -m "${message}"
+          git push origin --delete "${branch}" 2>/dev/null || true
+          git push origin "${branch}"
+          gh pr create \
+            --title "chore: update version references to ${TAG}" \
+            --body "Automated version reference update after release ${TAG}." \
+            --base main \
+            --head "${branch}"
