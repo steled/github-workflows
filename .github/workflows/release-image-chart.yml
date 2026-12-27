@@ -102,10 +102,11 @@ jobs:
           yq -i ".appVersion = \"${TAG}\"" "${CHART_PATH}/Chart.yaml"
           cat "${CHART_PATH}/Chart.yaml"
 
+      # for helm-docs only: it may need a newer Go than the calling repository uses
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: stable
           cache: false
 
       # built from source, so the Go checksum database verifies it
