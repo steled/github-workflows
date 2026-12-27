@@ -116,7 +116,7 @@ new_repo
 commit internal/a.go "feat: first"
 base=$(git rev-parse HEAD)
 commit README.md "docs: readme"
-changed() { BASE=$1 bash "$scripts/changed.sh" 2>/dev/null; }
+changed() { BASE=$1 GITHUB_OUTPUT=/dev/stdout bash "$scripts/changed.sh" 2>/dev/null; }
 check "docs only" code=false "$(PATHS=internal/ changed "$base")"
 check "forced" code=true "$(FORCE=true PATHS=internal/ changed "$base")"
 commit internal/a.go "fix: code"
